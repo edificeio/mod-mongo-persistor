@@ -11,7 +11,7 @@ This module allows data to be saved, retrieved, searched for, and deleted in a M
 
 ####To use this module you must have a MongoDB instance running on your network.
 
-This is a multi-threaded worker module.
+This module is deployed as a standard verticle (`"worker": false` in `src/main/resources/template.j2`).
 
 ## Dependencies
 
@@ -19,7 +19,7 @@ This module requires a MongoDB server to be available on the network.
 
 ## Name
 
-The module name is `mongo-persistor`.
+The module name is `io.vertx~mod-mongo-persistor`. The deployment template listens on the address `wse.mongodb.persistor`.
 
 ## Configuration
 
@@ -36,8 +36,11 @@ The mongo-persistor module takes the following configuration:
         "use_ssl": <bool>,
         "read_preference": <e.g. "nearest" or "primary" etecetera>,
         "use_mongo_types": <bool>,
-        "socket_timeout": <default 60000>,
-        "auto_connect_retry": <default true>
+        "socket_timeout": <socket_timeout>,
+        "connection_string": <connection_string>,
+        "authSource": <authSource>,
+        "authMechanism": <authMechanism>,
+        "reserved_primary_pool_size": <default 2>
     }
 
 For example:
@@ -62,6 +65,11 @@ Let's take a look at each field in turn:
 * `use_ssl` enable SSL based connections.  See http://docs.mongodb.org/manual/tutorial/configure-ssl/ for more details. Defaults to `false`.
 * `read_preference` is the read preferences, see http://docs.mongodb.org/manual/core/read-preference/. Default is "primary".
 * `use_mongo_types` enable the use of mongo types such as Date, byte array, array list. Note that if enabled this will incur a performance overhead to all queries. Default is `false`.
+* `connection_string` MongoDB connection string; when set, it is used instead of `host`/`port`/`seeds`.
+* `authSource`, `authMechanism` authentication database and mechanism used with `username`/`password`.
+* `reserved_primary_pool_size` number of connections of `pool_size` reserved for a second client that always reads from the primary (requests with `"read_preference": "primary"`). Default is `2`; the main client gets the rest, with a minimum of 2.
+
+The configuration is passed to the Vert.x MongoDB client (`vertx-mongo-client`), which reads the connection options above.
 
 ### Replsets or sharding
 
@@ -288,39 +296,7 @@ db.order.find().skip(10).limit(10)
 
 #### Batching
 
-If a find returns many documents we do not want to load them all up into memory at once and send them in a single JSON message since this could result in the server running out of RAM.
-
-Instead, if there are more than `batch_size` documents to be found, the module will send a maxium of `batch_size` documents in each reply, and send multiple replies.
-
-When you receive a reply to the find message containing `batch_size` documents the `status` field of the reply will be set to `more-exist` if there are more documents available.
-
-To get the next batch of documents you just reply to the reply with an empty JSON message, and specify a reply handler in which to receive the next batch.
-
-For instance, in JavaScript you might do something like:
-
-    function processResults(results) {
-        // Process the data
-    }
-
-    function createReplyHandler() {
-        return function(reply, replier) {
-            // Got some results - process them
-            processResults(reply.results);
-            if (reply.status === 'more-exist') {
-                // Get next batch
-                replier({}, createReplyHandler());
-            }
-        }
-    }
-
-    // Send the find request
-    eb.send('foo.myPersistor', {
-        action: 'find',
-        collection: 'items',
-        matcher: {}
-    }, createReplyHandler());
-
-If there is more data to be requested and you do not reply to get the next batch within a timeout (see `timeout parameter`), then the underlying MongoDB cursor will be closed, and any further attempts to request more will fail.
+`find` returns all the matching documents in a single reply (`"status": "ok"`). The `batch_size` and `timeout` fields are still accepted but have no effect: use `limit` and `skip` to page through large results.
 
 
 ### Find One
@@ -729,29 +705,4 @@ You would expect a result something like:
 
 ### writeConcern
 
-The operations save, update and delete have an optional field called "writeConcern". Setting this property in your request
-changes the "consistency" of that operation.
-
-This allows each call case to overwrite the db's default WriteConcern setting.
-
-Since certain use cases might need more or less consistency than the databases default setting.
-
-By default MongoDB sets the database to the least restrictive value which can lead to data loss on failure of the system.
-
-By being able to set it to a higher setting you can get to your required consistency.
-
-The property is "write_concern" and can be set to any of the constant names in the Java MongoDB Driver WriteConcern class as a String.
-
-WriteConcern has a valueOf method that takes that String and converts it to a fully configured WriteConcern class.
-
-Valid values are
-"NONE", "NORMAL", "SAFE", "MAJORITY", "FSYNC_SAFE", "JOURNAL_SAFE" and "REPLICAS_SAFE"
-
-An example for delete would be
-
-    {
-        "action": "delete",
-        "collection": <collection>,
-        "matcher": <matcher>,
-        "writeConcern": "SAFE"
-    }
+All writes (save, insert, update, bulk, delete) use the write option `ACKNOWLEDGED`. A `writeConcern` field in a request is ignored.
